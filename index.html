@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>SAMURAI ZENITH: SHIFTING SOULS</title>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; font-family: 'Cinzel', serif; color: white; }
+        canvas { display: block; filter: saturate(1.2) contrast(1.1); }
+        
+        /* UI Principale */
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 10; pointer-events: none; }
+        .bar-container { width: 350px; height: 18px; background: #111; border: 1px solid #444; margin: 8px 0; border-radius: 4px; overflow: hidden; }
+        .fill { height: 100%; transition: width 0.3s; }
+        #hp { background: linear-gradient(90deg, #ff1e1e, #800); box-shadow: 0 0 15px rgba(255,0,0,0.5); }
+        #mp { background: linear-gradient(90deg, #1e90ff, #004); box-shadow: 0 0 15px rgba(0,144,255,0.5); }
+        #lvl-tag { font-size: 24px; color: gold; font-weight: bold; text-shadow: 0 0 10px #000; }
+        #mode-ui { font-size: 18px; color: #00f2ff; letter-spacing: 2px; text-transform: uppercase; }
+
+        /* Score & Record */
+        #score-box { position: absolute; top: 20px; right: 20px; text-align: right; pointer-events: none; }
+        
+        /* Arbre de Compétences */
+        #skill-tree { 
+            position: absolute; inset: 0; background: rgba(0,0,0,0.95); 
+            display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 200;
+        }
+        .skill-options { display: flex; gap: 20px; margin-top: 30px; }
+        .skill-card { 
+            background: #111; border: 2px solid gold; padding: 20px; width: 220px;
+            text-align: center; cursor: pointer; transition: 0.3s; border-radius: 10px;
+        }
+        .skill-card:hover { background: gold; color: black; transform: translateY(-10px); }
+
+        /* Game Over */
+        #game-over { position: absolute; inset: 0; background: rgba(0,0,0,0.95); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 100; }
+        .btn { padding: 15px 40px; background: none; color: gold; border: 2px solid gold; cursor: pointer; font-size: 20px; letter-spacing: 2px; margin-top: 20px; }
+        .btn:hover { background: gold; color: black; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div id="lvl-tag">NIVEAU <span id="lvl-num">1</span></div>
+    <div id="mode-ui">FORME : ONI-SLAYER (KATANA)</div>
+    <div class="bar-container"><div id="hp" class="fill" style="width: 100%;"></div></div>
+    <div class="bar-container"><div id="mp" class="fill" style="width: 100%;"></div></div>
+</div>
+
+<div id="score-box">
+    <div style="font-size: 28px; color: gold;">SCORE: <span id="score-val">0</span></div>
+    <div style="color: #888;">BEST: <span id="best-val">0</span></div>
+</div>
+
+<div id="skill-tree">
+    <h1 style="color:gold; font-size:40px; letter-spacing:5px;">COMPÉTENCE ÉVEILLÉE</h1>
+    <div class="skill-options" id="skill-options"></div>
+</div>
+
+<div id="game-over">
+    <h1 style="color:#ff1e1e; font-size:80px; letter-spacing:15px;">ÉCHEC</h1>
+    <button class="btn" onclick="location.reload()">RENAÎTRE DANS LE SANG</button>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+// --- CONFIGURATION ---
+const GROUND = canvas.height - 120;
+let bestScore = localStorage.getItem('samuraiBest') || 0;
+document.getElementById('best-val').innerText = bestScore;
+
+let player = { 
+    x: 200, y: GROUND-85, w: 45, h: 85, hp: 100, maxHp: 100, mp: 100, maxMp: 100, 
+    score: 0, nextUpgrade: 2000, vx: 0, vy: 0, dir: 1, 
+    mode: 1, // 1: Katana, 2: Revolver
+    state: 'idle', anim: 0, parry: 0, dash: 0, 
+    level: 0, kills: 0, dead: false, paused: false,
+    stats: { katanaDmg: 70, gunDmg: 50, mpRegen: 0.3 }
+};
+
+let enemies = []; let projectiles = []; let particles = []; let keys = {};
+let screenShake = 0; let difficulty = 1;
+
+const BIOMES = [
+    { name: "FORÊT DES CRÂNES", sky: "#0a1a0a", ground: "#051405", enemy: "#2ecc71" },
+    { name: "MONTAGNE DE GLACE", sky: "#0a1a2a", ground: "#1e293b", enemy: "#00d2ff" },
+    { name: "PALAIS DU SANG", sky: "#2d0000", ground: "#000", enemy: "#ffcc00" }
+];
+
+const SKILLS = [
+    { n: "LAME INFINIE", d: "+40 Dégâts Katana", f: () => player.stats.katanaDmg += 40 },
+    { n: "SIX-COUPS LOURD", d: "+30 Dégâts Revolver", f: () => player.stats.gunDmg += 30 },
+    { n: "MÉDITATION", d: "+Régénération Mana", f: () => player.stats.mpRegen += 0.2 },
+    { n: "FORCE VITALE", d: "+50 PV Max", f: () => { player.maxHp += 50; player.hp = player.maxHp; } },
+    { n: "SOUFFLE DIVIN", d: "+25 Mana Max", f: () => { player.maxMp += 25; player.mp = player.maxMp; } }
+];
+
+// --- DESSIN JOUEUR ---
+function drawPlayer() {
+    ctx.save();
+    ctx.translate(player.x, player.y + Math.sin(Date.now()/250)*3);
+    
+    if (player.mode === 1) { // SKIN ONI-SLAYER (BADASS)
+        ctx.shadowBlur = 15; ctx.shadowColor = "#00f2ff";
+        ctx.fillStyle = "#111"; ctx.fillRect(-22, 0, 44, 80);
+        ctx.fillStyle = "gold"; ctx.fillRect(-22, 10, 6, 25); ctx.fillRect(16, 10, 6, 25);
+        ctx.fillStyle = "#fff"; ctx.fillRect(-12, -18, 24, 24); // Masque Oni
+        ctx.fillStyle = "#00f2ff"; ctx.fillRect(-10, -10, 5, 5); ctx.fillRect(5, -10, 5, 5); // Yeux
+        
+        let slashRot = (player.dir > 0 ? 0.5 : 2.6);
+        if (player.state === 'slashing') slashRot += Math.sin(player.anim * 0.5) * 5 * player.dir;
+        if (player.parry > 0) slashRot = (player.dir > 0 ? -1.5 : 4.5);
+
+        ctx.save();
+        ctx.translate(22*player.dir, 40); ctx.rotate(slashRot);
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(0,0); ctx.quadraticCurveTo(40,-5, 85, -10); ctx.stroke();
+        ctx.restore();
+    } else { // SKIN RONIN (GUNNER)
+        ctx.fillStyle = "#ff1e1e"; ctx.beginPath(); ctx.moveTo(-10, 15);
+        ctx.bezierCurveTo(-50*player.dir, 30, -60*player.dir, 60, -15, 65); ctx.fill();
+        ctx.fillStyle = "#111"; ctx.fillRect(-20, 0, 40, 75);
+        ctx.fillStyle = "#f3dbc2"; ctx.fillRect(-12, -15, 24, 24);
+        ctx.fillStyle = "#333"; ctx.fillRect(-35, -10, 70, 5);
+        ctx.save(); ctx.translate(15*player.dir, 45); ctx.scale(player.dir, 1);
+        ctx.fillStyle = "#444"; ctx.fillRect(0,0,30,8); ctx.restore();
+    }
+    ctx.restore();
+}
+
+// --- LOGIQUE ENNEMIS ---
+class Oni {
+    constructor(isBoss = false) {
+        this.isBoss = isBoss;
+        this.x = Math.random() > 0.5 ? canvas.width + 100 : -100;
+        this.y = isBoss ? GROUND - 160 : GROUND - 85;
+        this.hp = (isBoss ? 1000 : 120) * difficulty;
+        this.maxHp = this.hp; this.vx = 0;
+        this.color = BIOMES[player.level % 3].enemy;
+    }
+    update() {
+        let dist = player.x - this.x;
+        this.x += Math.sign(dist) * (this.isBoss ? 2 : 3.5) * difficulty;
+        if (Math.abs(dist) < 60) {
+            if (player.parry > 0 && player.mode === 1) {
+                this.hp -= 200; this.vx = -Math.sign(dist) * 40; screenShake = 20;
+                createParticles(this.x, this.y, "gold", 30);
+            } else if (player.dash <= 0) {
+                player.hp -= (this.isBoss ? 1.5 : 0.6) * difficulty; screenShake = 5;
+            }
+        }
+        this.x += this.vx; this.vx *= 0.8;
+    }
+    draw() {
+        ctx.save(); ctx.translate(this.x, this.y);
+        let s = this.isBoss ? 2.5 : 1;
+        ctx.fillStyle = "#111"; ctx.fillRect(-20*s, 0, 40*s, 80*s);
+        ctx.strokeStyle = this.color; ctx.lineWidth = 2; ctx.strokeRect(-20*s, 0, 40*s, 80*s);
+        ctx.fillStyle = this.color; ctx.fillRect(-10*s, 20*s, 6*s, 6*s); ctx.fillRect(4*s, 20*s, 6*s, 6*s);
+        ctx.fillStyle = "red"; ctx.fillRect(-25*s, -20, (this.hp/this.maxHp)*50*s, 6);
+        ctx.restore();
+    }
+}
+
+// --- SYSTÈME D'AMÉLIORATION ---
+function openSkillTree() {
+    player.paused = true;
+    const tree = document.getElementById('skill-tree');
+    const container = document.getElementById('skill-options');
+    container.innerHTML = '';
+    tree.style.display = 'flex';
+
+    let randomSkills = SKILLS.sort(() => 0.5 - Math.random()).slice(0, 3);
+    randomSkills.forEach(s => {
+        let card = document.createElement('div');
+        card.className = 'skill-card';
+        card.innerHTML = `<h3>${s.n}</h3><p>${s.d}</p>`;
+        card.onclick = () => {
+            s.f();
+            tree.style.display = 'none';
+            player.paused = false;
+            player.nextUpgrade += 2000;
+            loop();
+        };
+        container.appendChild(card);
+    });
+}
+
+// --- INPUTS ---
+window.onkeydown = e => {
+    if (player.paused) return;
+    keys[e.code] = true;
+    if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
+        player.mode = player.mode === 1 ? 2 : 1;
+        document.getElementById('mode-ui').innerText = "FORME : " + (player.mode === 1 ? "ONI-SLAYER (KATANA)" : "RONIN GUNNER (REVOLVER)");
+        createParticles(player.x, player.y, "white", 20);
+    }
+};
+window.onkeyup = e => keys[e.code] = false;
+
+window.onmousedown = e => {
+    if (player.dead || player.paused) return;
+    if (e.button === 0 && player.mode === 1) { // Katana
+        player.state = 'slashing'; player.anim = 12;
+        enemies.forEach(en => {
+            if(Math.abs(en.x - player.x) < 130) { en.hp -= player.stats.katanaDmg; en.vx = player.dir*20; screenShake=10; }
+        });
+        setTimeout(() => player.state = 'idle', 150);
+    } else if (e.button === 2 && player.mode === 2) { // Revolver
+        if (player.mp >= 10) {
+            player.mp -= 10;
+            projectiles.push({ x: player.x + (40 * player.dir), y: player.y + 45, vx: 30 * player.dir });
+            screenShake = 5;
+        }
+    }
+};
+
+window.addEventListener('keydown', e => {
+    if (player.dead || player.paused) return;
+    if (e.code === 'ShiftLeft' && player.mp >= 20) { player.vx = player.dir * 45; player.mp -= 20; player.dash = 15; }
+    if (e.code === 'KeyF' && player.mode === 1) { player.state = 'parry'; player.parry = 15; setTimeout(()=>player.state='idle', 250); }
+    if (e.code === 'KeyE' && player.mp >= 30) { player.hp = Math.min(player.maxHp, player.hp + 30); player.mp -= 30; createParticles(player.x, player.y, "#0f0", 30); }
+    if (e.code === 'KeyR' && player.mp >= 50) { 
+        player.mp -= 50; screenShake = 30; 
+        enemies.forEach(en => { if(Math.abs(en.x-player.x)<300) en.hp -= 200; });
+        createParticles(player.x, player.y, "#f0f", 50);
+    }
+});
+
+function update() {
+    if (player.paused) return;
+    if (player.hp <= 0 && !player.dead) {
+        player.dead = true;
+        if (player.score > bestScore) localStorage.setItem('samuraiBest', player.score);
+        document.getElementById("game-over").style.display = "flex";
+        return;
+    }
+    if (player.dead) return;
+
+    if (player.score >= player.nextUpgrade) { openSkillTree(); return; }
+
+    difficulty = 1 + (player.score / 5000);
+
+    if (keys['KeyA'] || keys['KeyQ']) { player.vx = -7.5; player.dir = -1; }
+    else if (keys['KeyD']) { player.vx = 7.5; player.dir = 1; }
+    else player.vx *= 0.85;
+
+    if ((keys['KeyW'] || keys['KeyZ']) && player.y >= GROUND-player.h-5) player.vy = -18;
+
+    player.vy += 0.8; player.x += player.vx; player.y += player.vy;
+    if (player.y > GROUND - player.h) { player.y = GROUND - player.h; player.vy = 0; }
+
+    if (Math.random() < 0.015 * difficulty && enemies.length < 5) {
+        enemies.push(new Oni(player.kills >= 10 && !enemies.some(e=>e.isBoss)));
+    }
+
+    enemies.forEach((en, i) => {
+        en.update();
+        if (en.hp <= 0) {
+            if (en.isBoss) { player.level++; player.kills = 0; player.hp = player.maxHp; player.score += 1000; }
+            else { player.kills++; player.score += 150; }
+            enemies.splice(i, 1);
+        }
+    });
+
+    projectiles.forEach((p, i) => {
+        p.x += p.vx;
+        enemies.forEach(en => { if(Math.abs(p.x-en.x)<40) { en.hp -= player.stats.gunDmg; projectiles.splice(i, 1); } });
+    });
+
+    player.mp = Math.min(player.maxMp, player.mp + player.stats.mpRegen);
+    if (screenShake > 0) screenShake *= 0.9;
+
+    document.getElementById("hp").style.width = (player.hp/player.maxHp)*100 + "%";
+    document.getElementById("mp").style.width = (player.mp/player.maxMp)*100 + "%";
+    document.getElementById("score-val").innerText = player.score;
+    document.getElementById("lvl-num").innerText = player.level + 1;
+}
+
+function draw() {
+    ctx.save(); ctx.translate(Math.random()*screenShake, Math.random()*screenShake);
+    ctx.fillStyle = BIOMES[player.level % 3].sky; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = BIOMES[player.level % 3].ground; ctx.fillRect(0, GROUND, canvas.width, 150);
+
+    drawPlayer();
+    enemies.forEach(en => en.draw());
+    ctx.fillStyle = "gold"; projectiles.forEach(p => ctx.fillRect(p.x, p.y, 15, 5));
+    particles.forEach((p, i) => {
+        p.x += p.vx; p.y += p.vy; p.life--; ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, 4, 4);
+        if (p.life <= 0) particles.splice(i, 1);
+    });
+    ctx.restore();
+}
+
+function createParticles(x, y, color, n) {
+    for(let i=0; i<n; i++) particles.push({x, y, vx:(Math.random()-0.5)*20, vy:(Math.random()-0.5)*20, life:20, color});
+}
+
+function loop() { if(!player.paused) { update(); draw(); requestAnimationFrame(loop); } }
+window.oncontextmenu = e => e.preventDefault();
+loop();
+</script>
+</body>
+</html>
+
